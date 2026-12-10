@@ -278,7 +278,7 @@ table.tv td:first-child,table.tv th:first-child,table.tv td:nth-child(2),table.t
 
 /* accounts layer */
 #seg-acct-wrap,#ira-ctl,.fact.f-ira{display:none!important}   /* an account's type is its own */
-body:not(.paper-acct) #trade-panel{display:none!important}    /* the order list is the paper account's; other accounts have none */
+body:not(.paper-acct):not(.eng-acct) #trade-panel{display:none!important}    /* the order list: the paper account's, or a real account's traded from this page */
 body.no-dial #gates-panel{display:none}
 /* which account uses which gate: one row per account */
 .gmx{width:100%;border-collapse:collapse;font-size:.76rem}
@@ -359,6 +359,18 @@ table.htab .up{color:var(--accent)}table.htab .dn{color:var(--orange)}
 .hfoot{margin-top:8px}.hfoot .hopen{float:right;margin:0 0 4px 12px;white-space:nowrap}
 #hold-none{margin-top:12px;display:grid;gap:4px}
 #hold-none b{color:var(--text)}
+/* the Trading panel of a real account: its engine's pot */
+.setamt{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px;padding:6px 10px;border:1px solid var(--border2);border-radius:8px;background:var(--elev)}
+.setamt b{font:700 1rem var(--sans);font-variant-numeric:tabular-nums}
+/* the Touch ID sheet of a real account (accounts_lock_layer.js): the server's own sentences, then the button */
+.lock-usd{width:120px;background:var(--bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;padding:5px 8px;font:.8rem var(--mono)}
+.lock-veil{position:fixed;inset:0;background:rgba(4,7,14,.78);display:none;align-items:center;justify-content:center;padding:18px;z-index:90}
+.lock-veil.on{display:flex}
+.lock-sheet{background:var(--surface);border:1px solid var(--accent);border-radius:12px;max-width:640px;width:100%;padding:20px 22px;max-height:92vh;overflow:auto}
+.lock-sheet h3{font-size:1.05rem;margin:0 0 4px}
+.lock-sheet ol{margin:12px 0 14px 20px;padding:0;display:grid;gap:8px;font-size:.92rem}.lock-sheet ol li:first-child{font-weight:700}
+.lock-foot{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.lock-left{margin-left:auto;font:.78rem var(--mono);color:var(--text2)}
+.lock-msg{margin-top:10px}
 
 /* ---- friends' copy: "your account at your broker" ---- */
 #fv .fv-in{display:flex;flex-wrap:wrap;gap:18px 30px;align-items:flex-start;margin-bottom:16px}
@@ -970,9 +982,11 @@ let MODE=null, MODEMSG=null, MODEBUSY=false, APPKEY=null, MODEPOLL=null;
 (function(){ const m=/[#&]approve=([A-Za-z0-9_-]{16,128})/.exec(location.hash||''); if(!m) return; APPKEY=m[1];
   try{ history.replaceState(null,'',location.pathname+location.search+'#trade-panel'); }catch(e){} })();
 let modeChanged = () => {};                        // the accounts layer redraws its own rows when the mode arrives
-function modeNow(){ const en=(DATA.engine&&DATA.engine.engine)||{}, ap=(DATA.engine&&DATA.engine.approval)||{};
-  return MODE || {choice: en.choice || (en.armed?'auto':'off'), mode: en.mode||'off', armed:!!en.armed, why:en.why, set_at:en.armed_at, via:en.via,
-                  can_switch_on:null, local:null, stopped:en.mode==='stopped', paused:en.mode==='paused'?(en.why||'paused'):null, approval:{given:!!ap.given, at_utc:ap.at_utc}, list:null}; }
+function modeNow(){ return MODE || modeOf(DATA.engine); }
+// what a list says of its own engine's mode, before (or without) the server's word
+function modeOf(eng){ const en=(eng&&eng.engine)||{}, ap=(eng&&eng.approval)||{};
+  return {choice: en.choice || (en.armed?'auto':'off'), mode: en.mode||'off', armed:!!en.armed, why:en.why, set_at:en.armed_at, via:en.via,
+          can_switch_on:null, local:null, stopped:en.mode==='stopped', paused:en.mode==='paused'?(en.why||'paused'):null, approval:{given:!!ap.given, at_utc:ap.at_utc}, list:null}; }
 async function pullMode(){ if(!TM) return; try{ const r=await fetch(TM.api,{cache:'no-store'}); const j=await r.json(); if(j&&j.ok&&MODENAME[j.choice]){ MODE=j; renderTrade(); modeChanged(); } }catch(e){} }
 async function setEngineMode(m){ if(!TM || MODEBUSY) return; MODEBUSY=true; MODEMSG={t:'Saving…'}; renderTrade();
   try{ const r=await fetch(TM.api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({account:TM.account,mode:m})}); const j=await r.json().catch(()=>null);
@@ -999,13 +1013,14 @@ function watchSend(){ if (MODEPOLL) return; const t0=Date.now(), was=ENG&&ENG.bu
 // the switch itself, with what the chosen mode means; `live` is false for an account no order engine trades
 function modeSwitchHtml(live, why){
   if (!live) return `<span class="seg" role="group" aria-label="Trading mode">${['off','ask','auto'].map(k=>`<button class="${k==='off'?'on':''}" disabled>${MODENAME[k]}</button>`).join('')}</span><div class="tiny muted" style="margin-top:6px">${esc(why||'View only: no order engine trades this account, so it stays Off. The three choices come alive for an account when you say so, account by account.')}</div>`;
-  const M=modeNow(), ch=M.choice, canOn = !!TM && M.can_switch_on!==false;
-  const seg=`<span class="seg" role="group" aria-label="Trading mode">${['off','ask','auto'].map(k=>`<button data-m="${k}" class="${ch===k?'on':''}" ${(!TM || MODEBUSY || (k!=='off' && !canOn && ch!==k))?'disabled':''} ${TM?`onclick="setEngineMode('${k}')"`:''}>${MODENAME[k]}</button>`).join('')}</span>`;
+  const S=sendNow();
+  // a real account's switch goes through its Touch ID lock: the accounts page draws it (accounts_lock_layer.js)
+  if (S.real) return S.switchHtml();
+  const W=S.words, M=S.mode(), ch=M.choice, canOn = !!TM && M.can_switch_on!==false;
+  const seg = `<span class="seg" role="group" aria-label="Trading mode">${['off','ask','auto'].map(k=>`<button data-m="${k}" class="${ch===k?'on':''}" ${(!TM || MODEBUSY || (k!=='off' && !canOn && ch!==k))?'disabled':''} ${TM?`onclick="setEngineMode('${k}')"`:''}>${MODENAME[k]}</button>`).join('')}</span>`;
   const when = M.set_at && ch!=='off' ? ` Set ${esc(tStamp(M.set_at))}${M.via==='page'?' with this switch':' in chat'}.` : '';
-  const held = (M.stopped || M.paused) ? `<div class="tiny" style="margin-top:6px;color:var(--yellow)">${M.stopped?'Stopped: the stop file is present':'Paused: fills did not match the orders'}. Nothing is sent, whatever the switch says, until you say “resume paper trading” in chat.</div>` : '';
-  const note = ({off:'Off: the engine builds the list every morning and sends nothing.',
-                 ask:'Ask me first: each morning the engine builds the list and sends you a Telegram message. Nothing goes to the paper account until you approve that day’s list, here or through the link in the message.',
-                 auto:'Automatic: each morning’s list goes to the paper account on its own, once the checks pass.'})[ch] + when
+  const held = (M.stopped || M.paused) ? `<div class="tiny" style="margin-top:6px;color:var(--yellow)">${M.stopped?'Stopped: the stop file is present':'Paused: fills did not match the orders'}. Nothing is sent, whatever the switch says, ${W.held}.</div>` : '';
+  const note = W.note[ch] + when
     + (ch==='off' ? '' : ' Switching to Automatic takes effect at the next morning’s run; it does not send a list already built.');
   const pub = TM && M.can_switch_on===false ? `<div class="tiny" style="margin-top:6px;color:var(--yellow)">From this address the switch can only turn trading off. Switching it on works on the Mac or on your home network, until the dashboard has its Touch ID / Face ID login.</div>` : '';
   const none = TM ? '' : `<div class="tiny muted" style="margin-top:6px">The switch works on the live page.</div>`;
@@ -1014,7 +1029,10 @@ function modeSwitchHtml(live, why){
 }
 // in "ask me first": the button that approves today's list, or why there is none
 function approveHtml(e){
-  const M=modeNow(); if (M.choice!=='ask' || M.stopped || M.paused) return '';
+  const S=sendNow();
+  // a real account: what its Touch ID lock says waits for you, drawn by the accounts page (accounts_lock_layer.js)
+  if (S.real) return S.needsHtml(e);
+  const M=S.mode(); if (M.choice!=='ask' || M.stopped || M.paused) return '';
   // "today" is the engine's own day (US Eastern), as the server says it; the browser's date only stands in before the server answers
   const ready=(e.orders||[]).filter(o=>o.today==='ready'), usd=ready.reduce((x,o)=>x+Math.abs(Number(o.usd)||0),0), isToday = M.today ? e.as_of===M.today : engAge()===0;
   const ap=M.approval||{}, eap=e.approval||{}, sent = !!e.sent || !!(M.list && M.list.sent && M.list.as_of===M.today);
@@ -1043,40 +1061,53 @@ function tradeCalc(){
 // When the engine has run for the linked paper account, the Trading section shows its list as it stands: the account at its
 // own risk budget, instrument by instrument, with the checks it passed. The page builds no orders of its own here.
 const ENG = DATA.engine || null;
-const engHere = () => !!ENG && linkedHere() && !FEED.sample && !!FEED.paper && state.broker==='ibkr';
+// engNow(): the list of the account the section is on. sendNow(): how that account's switch and approval send, and the
+// words that differ between accounts ({real, key, mode(), set(m), approve(), words, lines(where, e), chip(M)?}). On the dial page both
+// are the paper account's; the accounts page (build_accounts_dial.py) points them at a real account traded from its panel.
+const PAPER_WORDS = {acct: () => FEED.account, money: '<span class="chip chip-b">paper money · practice orders only</span>',
+  auto_chip: 'AUTOMATIC · each morning’s list goes to the paper account', no_read: 'the paper login did not answer: sized on the last reading',
+  of: 'the account', self: 'the paper account', on: e => tUsd((e.account||{}).nlv||0), cash: neg => neg?'Borrowed on margin':'Cash and T-bills', cash_held: e => (e.account||{}).cash,
+  note: {off:'Off: the engine builds the list every morning and sends nothing.',
+         ask:'Ask me first: each morning the engine builds the list and sends you a Telegram message. Nothing goes to the paper account until you approve that day’s list, here or through the link in the message.',
+         auto:'Automatic: each morning’s list goes to the paper account on its own, once the checks pass.'},
+  held: 'until you say “resume paper trading” in chat'};
+let engNow = () => ENG;
+let sendNow = () => ({real:false, key:'ibkr_paper', mode:modeNow, set:setEngineMode, approve:approveToday, words:PAPER_WORDS, lines:() => ''});
+const engHere = () => !!engNow() && linkedHere() && !FEED.sample && (!!FEED.paper || sendNow().real) && state.broker==='ibkr';
 const EGROUP = {crypto:['Crypto futures','var(--s-orange)'], stocks:['Momentum stocks','var(--s-blue)'], tqqq:['TQQQ (Nasdaq 100 at 3×)','var(--s-gold)'], soxl:['SOXL (chip stocks at 3×)','var(--s-violet)'], park:['Parking funds','#6cc6ff'], other:['Held, not in the model','var(--text3)']};
 const tStamp = s => { const d=new Date(s); return isNaN(d) ? String(s||'') : d.toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}); };
 const tQty = o => Number(o.qty).toLocaleString('en-US')+(o.kind==='fut' ? (o.qty===1?' contract':' contracts') : (o.qty===1?' share':' shares'));
 const tPx = v => v==null ? '—' : '$'+Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-function engAge(){ const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(ENG&&ENG.as_of||'')); if(!m) return null; const n=new Date(); return Math.round((Date.UTC(n.getFullYear(),n.getMonth(),n.getDate())-Date.UTC(+m[1],+m[2]-1,+m[3]))/864e5); }
+function engAge(){ const E=engNow(), m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(E&&E.as_of||'')); if(!m) return null; const n=new Date(); return Math.round((Date.UTC(n.getFullYear(),n.getMonth(),n.getDate())-Date.UTC(+m[1],+m[2]-1,+m[3]))/864e5); }
 function renderTradeEngine(){
-  const el=$('trade'), b=BK[state.broker], e=ENG, en=e.engine||{}, pk=e.pick||{}, acct=e.account||{}, tot=e.totals||{};
-  $('trade-sub').textContent = `— ${b.name} · ${FEED.account}`;
+  const el=$('trade'), b=BK[state.broker], e=engNow(), S=sendNow(), W=S.words, en=e.engine||{}, pk=e.pick||{}, acct=e.account||{}, tot=e.totals||{};
+  $('trade-sub').textContent = `— ${b.name} · ${W.acct()}`;
   const nm = pk.short ? pk.short+(pk.L!=null?' at '+Number(pk.L).toFixed(2)+'×':'') : '—';
   const dd = e.setting && e.setting.dd, off = dd!=null && Math.abs(state.dd-dd)>0.05, age=engAge();
-  const M=modeNow();
-  const modeChip = M.stopped ? '<span class="chip chip-y">stopped: the stop file is present</span>' : (M.paused ? '<span class="chip chip-y">paused: fills did not match the orders</span>'
-    : (M.choice==='auto' ? '<span class="chip chip-y">AUTOMATIC · each morning’s list goes to the paper account</span>'
+  const M=S.mode();
+  // a real account's chip is its lock's own (S.chip, accounts page): a pause is named by its kind there
+  const modeChip = S.chip ? S.chip(M) : M.stopped ? '<span class="chip chip-y">stopped: the stop file is present</span>' : (M.paused ? '<span class="chip chip-y">paused: fills did not match the orders</span>'
+    : (M.choice==='auto' ? `<span class="chip chip-y">${W.auto_chip}</span>`
     : (M.choice==='ask' ? '<span class="chip chip-y">ASK ME FIRST · a list goes only after you approve it</span>' : '<span class="chip chip-n">sending: off · the list is built, nothing is sent</span>')));
-  const chips = `<div class="tstat"><span class="chip chip-b">paper money · practice orders only</span>${modeChip}`
+  const chips = `<div class="tstat">${W.money}${modeChip}`
     + `<span class="chip chip-n">list built ${esc(tStamp(e.built_at_utc))}</span>`
     + (age!=null && age>0 ? `<span class="chip chip-y">this list is from ${esc(tDate(e.as_of))}: today’s run has not happened yet</span>` : '')
-    + (acct.read_ok===false ? '<span class="chip chip-y">the paper login did not answer: sized on the last reading</span>' : '')
+    + (acct.read_ok===false ? `<span class="chip chip-y">${W.no_read}</span>` : '')
     + (off ? `<span class="chip chip-y">the slider is at ${fmtFall(state.dd)}: this section follows the account’s own budget, ${fmtFall(dd)}</span>` : '')
-    + ((sb => sb && dd!=null && Math.abs(Number(sb.dd)-dd)>0.05 ? `<span class="chip chip-y">this list was built at ${fmtFall(dd)}; the account is now set to ${fmtFall(Number(sb.dd))}, which the next list uses</span>` : '')(savedBudget('ibkr_paper'))) + `</div>`;
+    + ((sb => sb && dd!=null && Math.abs(Number(sb.dd)-dd)>0.05 ? `<span class="chip chip-y">this list was built at ${fmtFall(dd)}; the account is now set to ${fmtFall(Number(sb.dd))}, which the next list uses</span>` : '')(savedBudget(S.key))) + `</div>` + S.lines('pot', e);
   // column 1: where the money should sit against where it sits, as two stacked bars, then the same by sleeve in dollars
-  const cashT = e.cash_target_usd, cashA = acct.cash;
+  const cashT = e.cash_target_usd, cashA = W.cash_held(e);
   const segs = e.groups.map(g=>({n:(EGROUP[g.id]||[g.id])[0], h:(EGROUP[g.id]||EGROUP.other)[1], t:Math.max(0,g.target_usd), a:Math.max(0,g.held_usd), k:g.n}));
   if ((e.sleeves||[]).some(x=>x.id==='crypto') && !e.groups.some(g=>g.id==='crypto')) segs.unshift({n:EGROUP.crypto[0], h:EGROUP.crypto[1], t:0, a:0, k:0});
-  segs.push({n:(cashT||0)<0?'Borrowed on margin':'Cash and T-bills', h:'var(--text3)', t:Math.max(0,cashT||0), a:Math.max(0,cashA||0), k:null, cash:true});
+  segs.push({n:W.cash((cashT||0)<0), h:'var(--text3)', t:Math.max(0,cashT||0), a:Math.max(0,cashA||0), k:null, cash:true});
   const sumT=segs.reduce((x,g)=>x+g.t,0)||1, sumA=segs.reduce((x,g)=>x+g.a,0)||1;
   const stack=(key,sum)=>`<div class="stk">${segs.filter(g=>g[key]>0).map(g=>`<i title="${esc(g.n)}: ${tUsd(g[key])} (${(g[key]/sum*100).toFixed(0)}%)" style="flex:${g[key]/sum};background:${g.h}"></i>`).join('')}</div>`;
   const holds = `<div class="tiny muted">Target today</div>${stack('t',sumT)}<div class="tiny muted" style="margin-top:6px">Holds now</div>${stack('a',sumA)}`
     + `<table class="otab" style="margin-top:10px"><thead><tr><th>Sleeve</th><th>Target</th><th>Holds now</th></tr></thead><tbody>`
-    + segs.map(g=>`<tr><td><i class="sd" style="background:${g.h}"></i>${esc(g.n)}${g.k?` <span class="muted">· ${g.k}</span>`:''}</td><td class="n">${tUsd(g.cash?(cashT||0):g.t)}</td><td class="n">${tUsd(g.a)}</td></tr>`).join('') + `</tbody></table>`;
+    + segs.map(g=>`<tr><td><i class="sd" style="background:${g.h}"></i>${esc(g.n)}${g.k?` <span class="muted">· ${g.k}</span>`:''}</td><td class="n">${tUsd(g.cash?(cashT||0):g.t)}</td><td class="n">${tUsd(g.a)}</td></tr>`).join('') + `</tbody></table>` + S.lines('protected', e);
   const nice = x => String(x).replace(/\b\d{4}-\d{2}-\d{2}\b/g, d=>tDate(d).replace(/, \d{4}$/,''));
   const notes = (e.notes||[]).map(x=>`<div class="tiny" style="margin-top:6px;color:var(--yellow)">${esc(nice(x[0].toUpperCase()+x.slice(1)))}.</div>`).join('');
-  const shares = (e.sleeves||[]).map(x=>`${esc(x.name)}: ${(x.share*100).toFixed(0)}% of the account, ${(x.in_use*100).toFixed(0)}% in use today`).join(' · ');
+  const shares = (e.sleeves||[]).map(x=>`${esc(x.name)}: ${(x.share*100).toFixed(0)}% of ${W.of}, ${(x.in_use*100).toFixed(0)}% in use today`).join(' · ');
   // column 2: the order list
   const when = o => o.today==='ready' ? 'ready' : (/^waits for (\d{4}-\d{2}-\d{2})/.test(o.today||'') ? 'waits for '+tDate(RegExp.$1).replace(/, \d{4}$/,'') : 'held back');
   const dot = o => `<i class="sd" style="background:${(EGROUP[o.group]||EGROUP.other)[1]}"></i>`;
@@ -1096,10 +1127,10 @@ function renderTradeEngine(){
   const sentLine = e.sent ? `Sent ${esc(tStamp(e.sent.at_utc))}: ${e.sent.n} orders, ${tUsd(e.sent.usd)}.` : (rc.sent_day ? `Last sent on ${esc(tDate(rc.sent_day))}.` : 'Nothing has been sent from this page’s engine yet.');
   const fillLine = rc.sent_day ? ` Left unfilled: ${tUsd(rc.unfilled_usd||0)}.` + (rc.fees && rc.fees.fees_bps!=null ? ` Fees ${tUsd(rc.fees.fees_usd)} on ${tUsd(rc.fees.traded_usd)} traded (${(rc.fees.fees_bps/100).toFixed(2)}%), ${rc.fees.orders_with_fills!=null ? rc.fees.orders_with_fills+' of '+rc.fees.orders_placed+' orders filled' : rc.fees.fills+' fills'}.` : '')
     + (rc.fees && rc.fees.problem ? ` Fill record: ${esc(rc.fees.problem)}.` : '') : '';
-  const trackLine = rr.tracking && rr.paper_index!=null && rr.model_index!=null ? ` Since the first order: the paper account ${((rr.paper_index-1)*100>=0?'+':'−')+Math.abs((rr.paper_index-1)*100).toFixed(1)}%, the model’s own cards ${((rr.model_index-1)*100>=0?'+':'−')+Math.abs((rr.model_index-1)*100).toFixed(1)}%.` : ' The comparison with the model’s own cards starts at the first sent order.';
+  const trackLine = rr.tracking && rr.paper_index!=null && rr.model_index!=null ? ` Since the first order: ${W.self} ${((rr.paper_index-1)*100>=0?'+':'−')+Math.abs((rr.paper_index-1)*100).toFixed(1)}%, the model’s own cards ${((rr.model_index-1)*100>=0?'+':'−')+Math.abs((rr.model_index-1)*100).toFixed(1)}%.` : ' The comparison with the model’s own cards starts at the first sent order.';
   el.innerHTML = chips + `<div class="dgrid">
-    <div><h3>What it should hold against what it holds <span style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--text3)">— ${esc(nm)} on ${tUsd(acct.nlv||0)}</span></h3>${holds}${notes}<div class="tiny muted" style="margin-top:6px">${shares}. Risk budget: a fall no deeper than ${fmtFall(dd)} (${esc((e.setting&&e.setting.source)||'')}).</div></div>
-    <div class="olist"><h3>Today’s order list <span style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--text3)">— ${tot.n||0} orders · ${tUsd((tot.cash_usd||0)+(tot.fut_usd||0))}</span></h3>${olist}${waits?`<div class="tiny" style="margin-top:6px;color:var(--yellow)">${esc(waits)}</div>`:''}${small}</div>
+    <div><h3>What it should hold against what it holds <span style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--text3)">— ${esc(nm)} on ${W.on(e)}</span></h3>${holds}${notes}<div class="tiny muted" style="margin-top:6px">${shares}. Risk budget: a fall no deeper than ${fmtFall(dd)} (${esc((e.setting&&e.setting.source)||'')}).</div></div>
+    <div class="olist"><h3>Today’s order list <span style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--text3)">— ${tot.n||0} orders · ${tUsd((tot.cash_usd||0)+(tot.fut_usd||0))}</span></h3>${olist}${waits?`<div class="tiny" style="margin-top:6px;color:var(--yellow)">${esc(waits)}</div>`:''}${small}${S.lines('skipped', e)}</div>
     <div><h3>Sending</h3><div id="mode-switch">${modeSwitchHtml(true)}</div>${approveHtml(e)}
       <h3 style="margin-top:14px">Checks before anything is sent</h3><ul class="gl">${gl}</ul>
       <div class="tiny muted" style="margin-top:10px">${sentLine}${fillLine}${trackLine}</div></div></div>`;
@@ -1530,9 +1561,9 @@ function renderSetBar(){
     txt = `<b>The saved risk budgets cannot be read.</b><small>${cx.paper ? 'The order engine lists no orders until this account’s budget is set again. Setting it here replaces the unreadable file; the old one is kept beside it.' : 'Set the paper account’s budget first: that replaces the unreadable file. Then this account can be set.'}${block?' '+block:''}</small>`;
     if (cx.paper) acts = btn('set-go','primary', SETBUSY ? 'Saving…' : `Set ${fmtFall(dd)} for ${esc(cx.name)}`, SETBUSY || !!block);
   } else {
-    const when = sv && sv.set_at ? ` · set ${esc(tStamp(sv.set_at))}${sv.via==='page'?' with this slider':' in chat'}` : '';
+    const when = sv && sv.set_at ? ` · set ${esc(tStamp(sv.set_at))}${sv.via==='page'?' with this slider':(sv.via==='page-verified'?' on this page with Touch ID':' in chat')}` : '';
     const stand = sv ? `${esc(cx.name[0].toUpperCase()+cx.name.slice(1))} is set to <b>${fmtFall(cur)}</b>${when}` : `No risk budget has been set for ${esc(cx.name)} yet: it runs at the page’s default, <b>${fmtFall(cur)}</b>`;
-    const effect = cx.paper ? 'The order engine builds each morning’s list at the set budget; a change applies from the next list, never to orders already sent.' : 'Kept for the day this account is traded: nothing trades it now.';
+    const effect = cx.effect || (cx.paper ? 'The order engine builds each morning’s list at the set budget; a change applies from the next list, never to orders already sent.' : 'Kept for the day this account is traded: nothing trades it now.');
     const block = budgetBlock(dd);
     if (same && sv){ txt = `✓ ${stand}.<small>${effect}</small>`; }
     else {
@@ -1600,7 +1631,7 @@ if (new URLSearchParams(location.search).get('map')==='full') openBigMap();
 
 <script>
 // ===== accounts layer: each account carries its own dial state; the dial's engine is reused unchanged =====
-const ACC = {"accounts":[{"id":"ex_taxable","broker":"ibkr","dial":"ibkr","name":"Taxable brokerage","kind":"taxable","tax":"taxable","dd":24.0,"mode":"off","value":250000.0,"margin_note":"margin account","status":"planned","sample":true,"mask":"example","read_at":null,"n_positions":0,"holdings":null,"budget":null,"settable":false,"set_note":null},{"id":"ex_roth","broker":"ibkr","dial":"ibkr","name":"Roth IRA","kind":"ira","tax":"roth","dd":26.0,"mode":"ask","value":300000.0,"margin_note":"an IRA cannot borrow","status":"planned","sample":true,"mask":"example","read_at":null,"n_positions":0,"holdings":null,"budget":null,"settable":false,"set_note":null},{"id":"ex_trad","broker":"ibkr","dial":"ibkr","name":"Traditional IRA","kind":"ira","tax":"trad","dd":20.0,"mode":"ask","value":200000.0,"margin_note":"an IRA cannot borrow","status":"planned","sample":true,"mask":"example","read_at":null,"n_positions":0,"holdings":null,"budget":null,"settable":false,"set_note":null},{"id":"ex_plan","broker":"plan","dial":null,"name":"Workplace 401(k)","kind":"plan","tax":"plan","dd":null,"mode":"off","value":500000.0,"margin_note":"index funds only","nodial_note":"A workplace plan offers a fixed menu of index funds, so no model can run in it and nothing can be traded there from this page. It is shown so the total across accounts is complete.","status":"outside","sample":true,"mask":"example","read_at":null,"n_positions":0,"holdings":null,"budget":null,"settable":false,"set_note":null}],"brokers":[{"id":"ibkr","name":"Interactive Brokers","glyph":"IB","dot":"var(--yellow)","link_text":"example accounts \u00b7 not connected","conn":"In the full version, positions and cash come from the broker's read-only feed. Every account on this page is a made-up example."},{"id":"plan","name":"Workplace plan","glyph":"WP","dot":"var(--text3)","link_text":"example \u00b7 view only","conn":"A workplace retirement plan has no data link and cannot be traded from here; its balance is shown for the whole-picture view."},{"id":"fidelity","name":"Fidelity","glyph":"FD","dot":"var(--accent)","link_text":"rules measured \u00b7 no account linked","conn":"No account linked here."},{"id":"robinhood","name":"Robinhood","glyph":"RH","dot":"var(--accent)","link_text":"rules measured \u00b7 no account linked","conn":"No account linked here."},{"id":"alpaca","name":"Alpaca","glyph":"AL","dot":"var(--accent)","link_text":"rules measured \u00b7 no account linked","conn":"No account linked here."},{"id":"webull","name":"Webull","glyph":"WB","dot":"var(--accent)","link_text":"rules measured \u00b7 no account linked","conn":"No account linked here."}],"no_feed":[]};
+const ACC = {"accounts":[{"id":"ex_taxable","broker":"ibkr","dial":"ibkr","name":"Taxable brokerage","kind":"taxable","tax":"taxable","dd":24.0,"mode":"off","value":250000.0,"margin_note":"margin account","status":"planned","sample":true,"mask":"example","read_at":null,"n_positions":0,"holdings":null,"budget":null,"settable":false,"set_note":null},{"id":"ex_roth","broker":"ibkr","dial":"ibkr","name":"Roth IRA","kind":"ira","tax":"roth","dd":26.0,"mode":"ask","value":300000.0,"margin_note":"an IRA cannot borrow","status":"planned","sample":true,"mask":"example","read_at":null,"n_positions":0,"holdings":null,"budget":null,"settable":false,"set_note":null},{"id":"ex_trad","broker":"ibkr","dial":"ibkr","name":"Traditional IRA","kind":"ira","tax":"trad","dd":20.0,"mode":"ask","value":200000.0,"margin_note":"an IRA cannot borrow","status":"planned","sample":true,"mask":"example","read_at":null,"n_positions":0,"holdings":null,"budget":null,"settable":false,"set_note":null},{"id":"ex_plan","broker":"plan","dial":null,"name":"Workplace 401(k)","kind":"plan","tax":"plan","dd":null,"mode":"off","value":500000.0,"margin_note":"index funds only","nodial_note":"A workplace plan offers a fixed menu of index funds, so no model can run in it and nothing can be traded there from this page. It is shown so the total across accounts is complete.","status":"outside","sample":true,"mask":"example","read_at":null,"n_positions":0,"holdings":null,"budget":null,"settable":false,"set_note":null}],"brokers":[{"id":"ibkr","name":"Interactive Brokers","glyph":"IB","dot":"var(--yellow)","link_text":"example accounts \u00b7 not connected","conn":"In the full version, positions and cash come from the broker's read-only feed. Every account on this page is a made-up example."},{"id":"plan","name":"Workplace plan","glyph":"WP","dot":"var(--text3)","link_text":"example \u00b7 view only","conn":"A workplace retirement plan has no data link and cannot be traded from here; its balance is shown for the whole-picture view."},{"id":"fidelity","name":"Fidelity","glyph":"FD","dot":"var(--accent)","link_text":"rules measured \u00b7 no account linked","conn":"No account linked here."},{"id":"robinhood","name":"Robinhood","glyph":"RH","dot":"var(--accent)","link_text":"rules measured \u00b7 no account linked","conn":"No account linked here."},{"id":"alpaca","name":"Alpaca","glyph":"AL","dot":"var(--accent)","link_text":"rules measured \u00b7 no account linked","conn":"No account linked here."},{"id":"webull","name":"Webull","glyph":"WB","dot":"var(--accent)","link_text":"rules measured \u00b7 no account linked","conn":"No account linked here."}],"no_feed":[],"engines":{},"locks":{},"no_panel":{}};
 const ACOL = ['var(--s-blue)','var(--s-gold)','var(--s-violet)','#6cc6ff','var(--s-orange)','#9aa7bd'];
 const MINRUN = 25000;                       // rough floor below which no model can hold whole positions; to be measured
 const FEED0 = JSON.parse(JSON.stringify(FEED));       // the paper account's own reading, as the dial page carries it
@@ -1616,9 +1647,25 @@ const whenTxt = s => { const m=/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC$/.exec(St
 const cap1 = s => { s=String(s||''); return s ? s[0].toUpperCase()+s.slice(1) : s; };
 const TAXWORD = {taxable:'after tax', roth:'untaxed', trad:'before tax (taxed when withdrawn)'};
 const TAXCHIP = {taxable:'<span class="chip chip-n">taxable</span>', roth:'<span class="chip chip-p">Roth · untaxed</span>', trad:'<span class="chip chip-n">traditional · taxed on withdrawal</span>', plan:'<span class="chip chip-n">retirement plan</span>'};
-const statChips = a => STATCHIP[a.status] + (a.status_note ? `<span class="chip chip-y">${esc(a.status_note)}</span>` : '');      // the note is the account's own (data), never page text
+const statChips = a => (panelLock(a) ? `<span class="chip chip-p">● real money · ${panelWord(a)}</span>` : (panelNone(a) ? '<span class="chip chip-y">real money · Trading panel not drawn here</span>' : STATCHIP[a.status])) + (a.status_note ? `<span class="chip chip-y">${esc(a.status_note)}</span>` : '');      // the note is the account's own (data), never page text
 const STATCHIP = {paper:'<span class="chip chip-b">● paper money · practice account</span>', live:'<span class="chip chip-p">● real money · view only</span>', planned:'<span class="chip chip-y">◌ example account</span>', outside:'<span class="chip chip-n">example · view only</span>'};
 // holdings are coloured by the kind of holding; cash is grey. No green anywhere.
+// A real account traded from this page's Trading panel (PANEL_ACCOUNTS): it has its Touch ID lock's address (ACC.locks)
+// and its row is read from the broker. Its switch, approval, pot and budget go through the lock, with or without a built
+// list: panelEng is its order list (ACC.engines) when the page holds one; without one the panel is drawn from the lock alone.
+const panelLock = a => !!a && !a.paper && !a.sample && hasDial(a) && typeof lockPull==='function' && !!(ACC.locks||{})[a.id];
+const panelEng = a => (panelLock(a) && (ACC.engines||{})[a.id]) || null;
+// A panel account whose panel this copy of the page cannot draw: the engine package could not be loaded when the page was
+// built (ACC.no_panel), or the row is a sample row (no reading of the account from its broker). The page then claims
+// nothing about its trading (after go-live it may well be on): it says so, and links the page where its switch is.
+const panelNone = a => !!a && !a.paper && !panelLock(a) && (!!(ACC.no_panel||{})[a.id] || !!(ACC.locks||{})[a.id]);
+const panelNoneWhy = a => (ACC.no_panel||{})[a.id] ? 'the order engine’s code could not be loaded when this page was built'
+  : (a.sample ? 'this page was built without a reading of the account from its broker, so the figures in this row are samples' : 'this copy of the page was built without what the panel is drawn from');
+const panelNoneHtml = a => `<div class="small" style="color:var(--yellow)">The Trading panel of ${esc(ALABEL[a.id]||a.name)}${a.sample?'':' '+esc(a.mask)} cannot be drawn on this copy of the page: ${panelNoneWhy(a)}. Whether the account is trading now is not shown here. Its switch is on the Real account page, where Off is one tap: <a href="${esc((ACC.live_page||'')+'?account='+encodeURIComponent(a.id))}">Open its switch on the Real account page</a></div>`;
+// a panel account's mode in words: the lock's reading once it has answered, else what its built list says, else that it is not read
+const panelWord = a => { const m = (typeof lockMode==='function' && lockMode(a.id)) || (panelEng(a) ? modeOf(panelEng(a)) : null); return m ? (MODENAME[m.choice]||'Off') : 'switch not read'; };
+// how many orders its latest list holds: the page's copy, else the lock's reading (null: no list yet)
+const panelCount = a => { const e=panelEng(a); if (e) return (e.orders||[]).length; const s=lockRead(a.id); return s && s.list ? lockCount(s.list.n) : null; };
 const HGROUP = {crypto:['Crypto','var(--s-orange)'], mom:['Stocks','var(--s-blue)'], idx:['Index funds','var(--s-gold)'], semi:['Chip funds','var(--s-violet)'], park:['Parking funds','#6cc6ff'],
                 bond:['Bonds','#b8a2ff'], gold:['Gold','#ffd166'], fut:['Futures','#9aa7bd'], other:['Other','#9aa7bd'], cash:['Cash','var(--text3)']};
 
@@ -1738,9 +1785,10 @@ function renderHoldings(){
       + `<div class="hfoot"><button class="btn ghost hopen" data-id="${a.id}">${a.id===SELA?'Showing below ↓':'Open ›'}</button><div class="tiny muted">${holdFoot(h)}</div></div></div>`; }).join('')
     || '<div class="small muted">No account has been read yet.</div>';
   for (const bt of $('hold-cards').querySelectorAll('.hopen')) bt.onclick=()=>selectAcct(bt.dataset.id);
-  const planned=ACC.accounts.filter(a=>!a.holdings && a.status==='planned').map(a=>a.name);
-  $('hold-none').innerHTML = (ACC.no_feed||[]).length || planned.length
-    ? `<div><b>No holdings to show yet for:</b></div>` + (planned.length?`<div>${esc(planned.join(', '))} at Interactive Brokers: not opened yet.</div>`:'') + (ACC.no_feed||[]).map(n=>`<div>${esc(n.name)}: ${esc(n.needs)}.</div>`).join('') : '';
+  const plan=ACC.accounts.filter(a=>!a.holdings && a.status==='planned'), planned=plan.filter(a=>!panelNone(a)).map(a=>a.name), unread=plan.filter(a=>panelNone(a)).map(a=>a.name);
+  $('hold-none').innerHTML = (ACC.no_feed||[]).length || plan.length
+    ? `<div><b>No holdings to show yet for:</b></div>` + (planned.length?`<div>${esc(planned.join(', '))} at Interactive Brokers: not opened yet.</div>`:'')
+      + (unread.length?`<div>${esc(unread.join(', '))} at Interactive Brokers: not read from the broker when this page was built.</div>`:'') + (ACC.no_feed||[]).map(n=>`<div>${esc(n.name)}: ${esc(n.needs)}.</div>`).join('') : '';
 }
 
 // ── gates by account ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1772,22 +1820,25 @@ function renderGateMatrix(C){
     if (['book','qqq','smh'].includes(k)){ const l=leg(k), n=l.slices||21; return `${Math.round(o*n)} of ${n} on`; }
     if (k==='btc'||k==='eth') return o ? 'in' : 'out';
     const f=fund(k); return f.weight>0 ? `in · ${(f.weight*100).toFixed(0)}%` : (f.above ? 'eligible' : 'not eligible'); };
-  const mark = (k, uses, real, hv) => { const o=onOf(k), f=fund(k);
+  // `real`: the account is traded (the paper account, or a panel account its lock reads as switched on); else `why` says what is known
+  const traded = a => !!a.paper || (panelLock(a) && !!lockMode(a.id) && lockMode(a.id).choice!=='off');
+  const whyNot = a => panelLock(a) ? (lockMode(a.id) ? ': its trading is switched off' : '') : (panelNone(a) ? '' : ': this page does not trade the account');
+  const mark = (k, uses, real, hv, why) => { const o=onOf(k), f=fund(k);
     if (!uses) return hv ? `<span class="u" title="held, though not part of this account’s model"><i class="gsq out"></i>${money(hv)}</span>` : '<span class="dotna" title="not part of this account’s model">·</span>';
     const cls = o==null ? 'out' : (o>=0.999 ? 'in' : (o>0.001 ? 'in' : ((f && f.above) ? 'wait' : 'out')));
     const tip = o==null ? 'no reading' : (o>=0.999 ? 'in use' : (o>0.001 ? 'partly on' : 'part of its model, switched off today'));
-    return `<span class="u" title="${tip}${real?'':' (what its model would do: the account is not traded)'}"><i class="gsq ${cls}${real?'':' dim'}"${o>0.001&&o<0.999?` style="background:linear-gradient(90deg,var(--accent) ${Math.round(o*100)}%,transparent ${Math.round(o*100)}%);border:2px solid var(--accent)"`:''}></i>${hv?money(hv):''}</span>`; };
+    return `<span class="u" title="${tip}${real?'':` (what its model would do${why||''})`}"><i class="gsq ${cls}${real?'':' dim'}"${o>0.001&&o<0.999?` style="background:linear-gradient(90deg,var(--accent) ${Math.round(o*100)}%,transparent ${Math.round(o*100)}%);border:2px solid var(--accent)"`:''}></i>${hv?money(hv):''}</span>`; };
   const rows = ACC.accounts.map(a=>{ const c=C[a.id], u=gateUseOf(c), b=ACC.brokers.find(x=>x.id===a.broker);
     const anyHeld = GCOLS.some(([k])=>heldIn(a,k));
     if (!u && !anyHeld) return `<tr data-id="${a.id}" class="${a.id===SELA?'sel':''}"><td class="l">${esc(a.name)}<small>${esc(b.name)}</small></td><td class="sep" colspan="${GCOLS.length}" style="text-align:left;color:var(--text3)">${hasDial(a) ? 'no model runs at this risk setting' : 'not run by these models'}</td></tr>`;
     const what = c && c.runs ? `${esc(c.short)}${c.L!=null?' '+c.L.toFixed(2)+'×':''}` : (hasDial(a)?'nothing would trade':'not run by these models');
-    return `<tr data-id="${a.id}" class="${a.id===SELA?'sel':''}"><td class="l">${esc(a.name)}<small>${esc(b.name)} · ${what}${a.paper?'':' · view only'}</small></td>`
-      + GCOLS.map(([k,,g],i)=>`<td class="${i===0||GCOLS[i-1][2]!==g?'sep':''}">${mark(k, !!u && (g==='crypto'?u.crypto:(g==='park'?u.park:u[k])), !!a.paper, heldIn(a,k))}</td>`).join('') + `</tr>`; }).join('');
+    return `<tr data-id="${a.id}" class="${a.id===SELA?'sel':''}"><td class="l">${esc(a.name)}<small>${esc(b.name)} · ${what}${a.paper?'':(panelLock(a) ? lockWord(a) : (panelNone(a) ? '' : ' · view only'))}</small></td>`
+      + GCOLS.map(([k,,g],i)=>`<td class="${i===0||GCOLS[i-1][2]!==g?'sep':''}">${mark(k, !!u && (g==='crypto'?u.crypto:(g==='park'?u.park:u[k])), traded(a), heldIn(a,k), whyNot(a))}</td>`).join('') + `</tr>`; }).join('');
   const span = g => GCOLS.filter(x=>x[2]===g).length;
   el.innerHTML = `<table class="gmx"><thead><tr class="grp"><th class="l"></th><th class="sep" colspan="${span('crypto')}">Crypto rule</th><th class="sep" colspan="${span('stocks')}">50/30/20 stock model</th><th class="sep" colspan="${span('park')}">Trend sleeve · parking funds</th></tr>`
     + `<tr><th class="l">Account</th>${GCOLS.map(([k,n,g],i)=>`<th class="${i===0||GCOLS[i-1][2]!==g?'sep':''}">${esc(n)}</th>`).join('')}</tr></thead><tbody>`
     + `<tr class="rule"><td class="l"><b style="color:var(--text)">The rule today</b><small>at the last close</small></td>${GCOLS.map(([k,,g],i)=>`<td class="${i===0||GCOLS[i-1][2]!==g?'sep':''}">${ruleTxt(k)}</td>`).join('')}</tr>${rows}</tbody></table>`;
-  $('gmx-key').innerHTML = `<span><i class="gsq in"></i>used by the account and on today</span><span><i class="gsq wait"></i>eligible, joins at the sleeve’s next check</span><span><i class="gsq out"></i>part of its model, off today</span><span>· not part of its model</span><span>faded = view only: what its model would do</span><span>$ = what the account holds there now</span>`
+  $('gmx-key').innerHTML = `<span><i class="gsq in"></i>used by the account and on today</span><span><i class="gsq wait"></i>eligible, joins at the sleeve’s next check</span><span><i class="gsq out"></i>part of its model, off today</span><span>· not part of its model</span><span>faded = what its model would do: this page does not trade the account, or its trading is switched off</span><span>$ = what the account holds there now</span>`
     + (sk && sk.storm ? `<span>Storm rule: ${sk.storm.on?'ON, stock legs cut':'calm, full size'}</span>` : '');
   for (const tr of el.querySelectorAll('tr[data-id]')) tr.onclick=()=>selectAcct(tr.dataset.id);
 }
@@ -1828,14 +1879,14 @@ function renderSummary(C){
     kpi('k-blue', 'Total across accounts', money(tot), `in ${all.length} accounts`, `<b style="color:var(--text)">${money(live)}</b> read from a broker · the rest are sample sizes for accounts not yet opened or linked${paper?` · the ${money(paper.value)} paper account is practice money and is not counted`:''}`, '', '', true) +
     kpi('k-gold', 'Growth a year, as each account is taxed', wAt==null?'—':fmtP(wAt), 'blended', wAt==null?'no account is running a model':`after tax in a taxable account, untaxed in a Roth, before tax in a traditional IRA · about <b style="color:var(--text)">${money(base*wAt/100)}</b> a year on the ${money(base)} a model would run · backtests, not promises`, m2) +
     kpi('k-violet', 'Worst fall budgeted', wDd==null?'—':'−'+fmtP(wDd), 'blended', wDd==null?'':`about <b style="color:var(--text)">${money(base*wDd/100)}</b> down at the worst point if every account hit its worst fall together`, m3) +
-    (eng ? kpi('k-aqua', 'Paper account order list', eng.orders==null?'—':String(eng.orders), eng.orders===1?'order':'orders', `trading is <b style="color:var(--text)">${({off:'Off: the list is built each morning and nothing is sent', ask:'Ask me first: a list goes only after you approve it', auto:'Automatic: each morning’s list goes to the paper account'})[modeNow().choice]}</b> · no real-money account is traded`)
-         : kpi('k-aqua', 'Orders', '0', 'orders', 'no order engine has run yet · no real-money account is traded'));
+    (eng ? kpi('k-aqua', 'Paper account order list', eng.orders==null?'—':String(eng.orders), eng.orders===1?'order':'orders', `trading is <b style="color:var(--text)">${({off:'Off: the list is built each morning and nothing is sent', ask:'Ask me first: a list goes only after you approve it', auto:'Automatic: each morning’s list goes to the paper account'})[modeNow().choice]}</b>${realLine()}`)
+         : kpi('k-aqua', 'Orders', '0', 'orders', `no order engine has run yet${realLine()}`));
   $('acc-bar').innerHTML = all.map(a=>`<button class="${a.id===SELA?'on':''}" data-id="${a.id}" title="${esc(a.name)} ${money(sizeOf(a))}" style="flex:${Math.max(sizeOf(a),tot*0.035)};background:${a.sample?'repeating-linear-gradient(135deg,rgba(10,14,23,.28) 0 3px,transparent 3px 9px),':''}${a.col}">${esc(a.name)} ${money(sizeOf(a))}</button>`).join('');
   $('acc-leg').innerHTML = all.map(a=>{ const b=ACC.brokers.find(x=>x.id===a.broker); return `<span><i style="background:${a.sample?'repeating-linear-gradient(135deg,rgba(10,14,23,.28) 0 3px,transparent 3px 9px),':''}${a.col}"></i><b>${esc(a.name)}</b> ${esc(b.name)} · ${money(sizeOf(a))} · ${a.sample?'sample size':'read from the broker'}</span>`; }).join('') + '<span class="muted">striped = sample size, not a real balance</span>';
   for (const btn of $('acc-bar').querySelectorAll('button')) btn.onclick=()=>selectAcct(btn.dataset.id);
 }
 
-const setOf = a => (BUD && hasDial(a) && a.settable) ? budgetOf(a.id) : null;           // the budget a settable account is set to (or runs at by default)
+const setOf = a => (BUD && hasDial(a) && !panelNone(a) && (a.settable || panelLock(a))) ? budgetOf(a.id) : null;           // the budget a settable account is set to (or runs at by default)
 function miniDial(a,c){
   const g=`linear-gradient(90deg, ${rampColor(0)} 0%, ${rampColor(20)} ${pct(20)}%, ${rampColor(BAND)} ${pct(BAND)}%, ${rampColor(EXC)} ${pct(EXC)}%, ${rampColor(DDMAX)} 100%)`, sv=setOf(a);
   return `<div class="mtrack" style="background:${g}"><div class="mno" style="left:${pct(c.end)}%"></div>${sv!=null?`<div class="mset" title="the budget this account is set to" style="left:${pct(Math.min(DDMAX,sv))}%"></div>`:''}<div class="mth" style="left:${pct(c.budget)}%;box-shadow:0 1px 6px rgba(0,0,0,.5),0 0 0 3px ${rampColor(c.budget)}"></div>`
@@ -1850,7 +1901,9 @@ function rowHtml(a,c){
       ? `<b>${esc(c.short)}${c.L!=null?' '+c.L.toFixed(2)+'×':''}</b><span>${fmtP(c.at)} a year ${TAXWORD[a.tax]}</span><span>worst fall −${fmtP(c.dd)} · backtest ${esc(c.period)}</span>`
       : `<b>Nothing would trade</b><span>${money(c.size)} is under the rough ${money(MINRUN)} a model needs to hold whole positions</span>`);
   const eng=a.engine;
+  const pl=panelLock(a), pn=pl ? panelCount(a) : null, pw=pl ? panelWord(a) : '';
   const stat = a.paper && eng ? `<span class="chip ${modeNow().choice==='off'?'chip-n':'chip-y'}">${eng.orders==null?'no list yet':eng.orders+' orders'} · ${MODENAME[modeNow().choice]}</span>`
+    : pl ? `<span class="chip ${(pw==='Off'||pw==='switch not read')?'chip-n':'chip-y'}">${pn==null?'no list yet':pn+' '+(pn===1?'order':'orders')} · ${pw}</span>`
     : (a.holdings ? `<span class="chip chip-n">${a.holdings.rows.length} ${a.holdings.rows.length===1?'holding':'holdings'}</span>` : '');
   const sub = a.st.size!=='imported' ? 'what-if size' : (a.sample ? 'sample size' : 'read '+esc(whenTxt(a.read_at)));
   return `<div class="arow${on?' on':''}" data-id="${a.id}" role="button" tabindex="0" aria-pressed="${on}"><div class="aname"><i class="sw" style="background:${a.col}"></i><div><div class="nm">${esc(a.name)} <span class="muted tiny mono">${esc(a.mask)}</span></div><div class="chipsrow">${statChips(a)}${TAXCHIP[a.tax]}</div></div></div>`
@@ -1902,6 +1955,12 @@ function renderDetail(C){
       <div><h3>Trading</h3><div class="small" style="margin-bottom:8px">${eng.orders==null?'No order list yet.':`<b>${eng.orders}</b> ${eng.orders===1?'order':'orders'} on the latest list.`}</div>${modeSwitchHtml(true)}
         <div class="tiny muted" style="margin-top:6px">The order engine builds this account’s list each morning at the risk budget set on the slider below. The list, the target against the holdings and the checks are in the Trading section further down. <a href="#trade-panel">Go to the order list ↓</a></div></div>${conn}</div>`;
     wireProgress(); return; }
+  if (panelLock(a)){ const n=panelCount(a);
+    el.innerHTML = head + `<div class="dgrid2"><div>${progressHtml(a,c)}</div><div>${holdingsHtml(a,c)}</div></div><div class="dgrid" style="grid-template-columns:1.25fr 1fr">
+      <div><h3>Trading</h3><div class="small" style="margin-bottom:8px">${n==null?'No order list has been built yet.':`<b>${n}</b> ${n===1?'order':'orders'} on the latest list.`}</div>${modeSwitchHtml(true)}
+        <div class="tiny muted" style="margin-top:6px">${panelEng(a) ? 'The order engine builds this account’s list each morning on its own pot; your own holdings are never sold and never counted. The list, the target against the holdings and the checks are in the Trading section further down. <a href="#trade-panel">Go to the order list ↓</a>'
+          : 'When the order engine builds this account’s list, it builds it on its own pot; your own holdings are never sold and never counted. The switch, the pot and what waits for you are in the Trading section further down. <a href="#trade-panel">Go to the Trading section ↓</a>'}</div></div>${conn}</div>`;
+    wireProgress(); return; }
   const mx=Math.max(1,...c.hold.map(h=>Math.max(h.target,h.actual)));
   const holds = c.hold.length ? c.hold.map(h=>`<div>${esc(LEGNAME[h.leg])}</div><div class="hb"><i class="t" style="width:${h.target/mx*100}%;background:${LEGHUE[h.leg]}"></i><i class="a" style="width:${h.actual/mx*100}%"></i></div><div class="v">${money(h.target)}<small>holds ${money(h.actual)}</small></div>`).join('') : '<div class="muted" style="grid-column:1/-1">All cash at this risk.</div>';
   const note = c.runs ? (c.real ? '' : '<div class="tiny muted" style="margin-top:6px">Holdings here are sample figures, drifted a few percent from target so there is something to bring back into line.</div>')
@@ -1909,15 +1968,18 @@ function renderDetail(C){
   // a model with add-ons on top of its weights (the Mix with parked cash and the index stream): they change with the day, so they are words, not target bars
   const addon = (c.sel && c.sel.fam.overlays && !c.sel.infeasible && c.hold.length) ? `<div class="tiny muted" style="margin-top:6px">On top of these, this model parks the crypto share’s idle cash in the trend sleeve and holds the index stream as futures. Both change from day to day, so they have no target bar here; the model card further down shows their average size.</div>` : '';
   const trl = c.trades.length ? `<ul class="trl">${c.trades.map(t=>`<li><span>${t.d>0?'▲ Buy':'▼ Sell'} ${esc(LEGNAME[t.leg])}</span><span class="amt">${money(Math.abs(t.d))}</span></li>`).join('')}</ul>` : `<div class="small muted" style="margin:8px 0">${c.runs?'On target: nothing to bring into line.':'Nothing to bring into line.'}</div>`;
-  const tradeNote = c.real ? 'View only: the link to this account is read-only by design, and no order engine trades a real-money account. This list is what the model would do, for you to see.' : 'Sample: this account is not opened, so nothing can be sent.';
+  // a panel account whose panel cannot be drawn here: no switch is drawn (the page does not know how it stands) and nothing is claimed of its trading
+  const none = panelNone(a);
+  const tradeNote = none ? 'This list is what the model would do, for you to see.' : (c.real ? 'View only: the link to this account is read-only by design, and no order engine trades a real-money account. This list is what the model would do, for you to see.' : 'Sample: this account is not opened, so nothing can be sent.');
   el.innerHTML = head + `<div class="dgrid2"><div>${progressHtml(a,c)}</div><div>${holdingsHtml(a,c)}</div></div><div class="dgrid">
     <div><h3>What it would hold against what it holds</h3><div class="hold">${holds}</div><div class="hkey"><span><i style="background:var(--s-blue)"></i>target at this risk</span><span><i style="background:repeating-linear-gradient(135deg,var(--text2) 0 2px,transparent 2px 5px);box-shadow:inset 0 0 0 1px var(--text3)"></i>holds now</span></div>${note}${addon}</div>
-    <div><h3>Trades that would bring it into line</h3><div style="margin-bottom:8px">${modeSwitchHtml(false, c.real ? 'View only: the link to this account is read-only by design and no order engine trades a real-money account, so it stays Off. The three choices come alive for an account when you say so, account by account.' : 'Sample: this account is not opened, so it stays Off.')}</div>${trl}<div class="tiny muted">${tradeNote}</div></div>${conn}</div>`;
+    <div><h3>Trades that would bring it into line</h3><div style="margin-bottom:8px">${none ? panelNoneHtml(a) : modeSwitchHtml(false, c.real ? 'View only: the link to this account is read-only by design and no order engine trades a real-money account, so it stays Off. The three choices come alive for an account when you say so, account by account.' : 'Sample: this account is not opened, so it stays Off.')}</div>${trl}<div class="tiny muted">${tradeNote}</div></div>${conn}</div>`;
   wireProgress();
 }
 
-function renderAcc(){ const C=calcAll(); renderSummary(C); renderBrokerCards(C); renderGateMatrix(C); renderHoldings(); renderDetail(C);
-  const a=acctById(SELA); document.body.classList.toggle('no-dial', !hasDial(a)); document.body.classList.toggle('paper-acct', !!(a && a.paper));
+function renderAcc(){ if (typeof lockSig==='function') LOCK_DRAWN.a = lockSig();      // what of the locks these rows are drawn from (the lock layer redraws only on a change)
+  const C=calcAll(); renderSummary(C); renderBrokerCards(C); renderGateMatrix(C); renderHoldings(); renderDetail(C);
+  const a=acctById(SELA); document.body.classList.toggle('no-dial', !hasDial(a)); document.body.classList.toggle('paper-acct', !!(a && a.paper)); document.body.classList.toggle('eng-acct', panelLock(a));
   if (a && a.status==='live' && hasDial(a) && state.size==='imported') $('acct-note').textContent = `Read from the broker: ${money(a.value)}, ${a.margin_note}. The what-if row shows what a funded account would run.`;
 }
 function selectAcct(id, scroll=true){
@@ -1925,8 +1987,71 @@ function selectAcct(id, scroll=true){
   if (!hasDial(a)){ renderAcc(); } else { applyCtx(a); update(); }
   if (scroll) $('acc-detail').scrollIntoView({behavior:'smooth', block:'start'});
 }
-// the slider's Set control speaks for the open account: only the paper account, and real-money accounts activated by name, can be set
-budgetCtx = () => { const a=acctById(SELA); if (!BUD || !hasDial(a)) return null; return {key:a.id, name:ALABEL[a.id]||a.name, settable:!!a.settable, paper:!!a.paper, why:a.set_note}; };
+// the slider's Set control speaks for the open account: the paper account and real-money accounts activated by name are set
+// through /api/v2/risk_budget; a real account traded from its panel is set through its Touch ID lock instead
+budgetCtx = () => { const a=acctById(SELA); if (!BUD || !hasDial(a)) return null;
+  // a real account traded from its panel: its budget is set through its lock, with Touch ID, list or no list (saveBudget below)
+  if (panelLock(a)) return {key:a.id, name:ALABEL[a.id]||a.name, settable:true, paper:false, why:a.set_note,
+    effect:'Setting it asks for Touch ID. The order engine builds each morning’s list at the set budget; a change applies from the next list, never to orders already sent.'};
+  // a panel account whose panel cannot be drawn here: its budget is never set any other way, so the slider is a what-if
+  if (panelNone(a)) return {key:a.id, name:ALABEL[a.id]||a.name, settable:false, paper:false,
+    why:'This account’s risk budget is set from its Trading panel, with Touch ID. The panel cannot be drawn on this copy of the page, so the slider is a what-if here.'};
+  return {key:a.id, name:ALABEL[a.id]||a.name, settable:!!a.settable, paper:!!a.paper, why:a.set_note}; };
+const _saveBudget = saveBudget;
+saveBudget = function(){ const a=acctById(SELA);
+  if (panelLock(a)){ const dd=Math.round(state.dd*10)/10, block=budgetBlock(dd); if (block){ toast('Not set: '+block); return; } return lockBudget(a.id, dd); }
+  if (panelNone(a)){ toast('Not set: this account’s risk budget is set from its Trading panel, which cannot be drawn on this copy of the page.'); return; }
+  return _saveBudget(); };
+// the Trading section speaks for the open account: the paper account's list and switch, or a real account's own list,
+// whose switch, approval, pot and budget go through its Touch ID lock (accounts_lock_layer.js)
+const _sendNow = sendNow;
+engNow = () => { const a=acctById(SELA); return a && !a.paper ? panelEng(a) : ENG; };
+sendNow = () => { const a=acctById(SELA); return panelLock(a) ? realSend(a, panelEng(a)) : _sendNow(); };
+if (typeof lockPull==='function') lockKeyNow = () => { const a=acctById(SELA); return panelLock(a) ? a.id : null; };
+// opening a real account's row reads its lock
+const _selectAcct = selectAcct;
+selectAcct = function(id, scroll=true){ _selectAcct(id, scroll); const a=acctById(SELA); if (panelLock(a)) lockPull(a.id); };
+// The Trading section of a panel account the page holds no list for (the engine has built none yet, or the page was built
+// before it did): drawn from the lock alone. The switch as the lock reads it, the pot, what waits, and the lock's own
+// list when it reads one (lockNeedsHtml), else one sentence that none is built yet.
+function renderTradeLock(a){
+  const el=$('trade'); if(!el) return;
+  const b=ACC.brokers.find(x=>x.id===a.broker), S=realSend(a, null);
+  $('trade-sub').textContent = `— ${b.name} · ${S.words.acct()}`;
+  el.innerHTML = `<div class="tstat">${S.words.money}${lockChip(a.id, lockMode(a.id), S.words, false)}<span class="chip chip-n">no order list on this page yet</span></div>` + S.lines('pot')
+    + `<div class="dgrid" style="grid-template-columns:1fr 1fr"><div><h3>Sending</h3><div id="mode-switch">${S.switchHtml()}</div></div>`
+    + `<div><h3>Today’s order list</h3>${lockRead(a.id) ? S.needsHtml() : '<div class="tiny muted">Shown once this account’s trading switch has been read.</div>'}</div></div>`;
+}
+const _renderTrade = renderTrade;
+renderTrade = function(){ if (typeof lockSig==='function') LOCK_DRAWN.t = lockSig();
+  const a=acctById(SELA); return (panelLock(a) && !panelEng(a)) ? renderTradeLock(a) : _renderTrade(); };
+// what a real account's lock reads, for the row's gate matrix and the summary line: nothing until it has answered
+const lockWord = a => { const m=typeof lockMode==='function' && lockMode(a.id); return m ? ` · real money · ${MODENAME[m.choice]}` : ''; };
+const realLine = () => { if (!Object.keys(ACC.locks||{}).length) return ' · no real-money account is traded';
+  const r=ACC.accounts.filter(a=>panelLock(a) && lockMode(a.id)).map(a=>`${esc(ALABEL[a.id]||a.name)} ${esc(a.mask||'')}, ${MODENAME[lockMode(a.id).choice]}`);
+  return r.length ? ' · real money: '+r.join(', ') : ''; };
+function realSend(a, e){       // `e`: the account's list as the page holds it, or null (the panel is then drawn from the lock alone)
+  const ac=(e&&e.account)||{}, pot=ac.pot||null, MK='<!-- real account only -->';
+  const words = {acct: () => `${a.mask} (real money)`, money: '<span class="chip chip-p">real money</span>',
+    auto_chip: 'AUTOMATIC · each morning’s list goes to the real account', no_read: 'the account did not answer: sized on the last reading',
+    of: 'the pot', self: 'the pot', on: () => 'the engine’s '+tUsd(ac.size_usd!=null ? ac.size_usd : (ac.set_amount||0)),
+    cash: neg => neg?'Borrowed on margin':'Not in use (of the pot)', cash_held: () => pot ? pot.cash_usd : null,
+    note: {off: e ? 'Off: the engine builds the list every morning and sends nothing.' : 'Off: the engine sends nothing to this account. When its morning run builds a list, the list is shown here.',
+           ask:'Ask me first: each morning the engine builds the list and sends you a Telegram message. Nothing goes to the real account until you approve that day’s list, here or on your phone.',
+           auto:'Automatic: each morning’s list goes to the real account on its own, once the checks pass.'},
+    held: ''};      // (a real account's stopped or paused sentence is the lock layer's: lockSwitchHtml)
+  const p=e&&e.protected, ex=(p&&p.excluded)||[], exs=new Set(ex.map(x=>String(x).toUpperCase())), yours=((p&&p.skipped)||[]).filter(x=>!exs.has(String(x).toUpperCase()));
+  const lines = where => {
+    if (where==='pot') return MK + lockPotHtml(a.id, e);
+    if (!p) return '';
+    if (where==='protected') return MK + `<div class="tiny muted" style="margin-top:6px">Your ${Number(p.n)||0} ${Number(p.n)===1?'holding is':'holdings are'} protected: the engine never sells them and never counts them.`
+        + (yours.length ? ` Skipped because you hold them: ${esc(yours.join(', '))}.` : '') + (ex.length ? ` ${esc(ex.join(', '))} ${ex.length===1?'is':'are'} always left out.` : '') + `</div>`;
+    if (where==='skipped') return yours.length ? MK + `<div class="tiny muted" style="margin-top:4px">${yours.length} ${yours.length===1?'name':'names'} skipped: you hold ${yours.length===1?'it':'them'} already.</div>` : '';
+    return ''; };
+  return {real:true, key:a.id, mode:() => lockMode(a.id) || modeOf(e), set:m => lockSwitch(m), approve:() => lockNeed('approve'), words, lines,
+          chip:M => lockChip(a.id, M, words, true),       // how sending stands, in the lock's own terms (a pause is named by its kind)
+          switchHtml:() => MK + lockSwitchHtml(a.id, words), needsHtml:() => MK + lockNeedsHtml(a.id, e)};
+}
 budgetReload = key => location.replace(location.pathname+'?account='+encodeURIComponent(key||SELA||''));
 // the gates panel speaks for the open account: its own holdings in each parking fund (the paper account keeps the engine's figures)
 const _gateHeld = gateHeld;
@@ -1940,6 +2065,9 @@ update = function(){ _dialUpdate(); const a=acctById(SELA); if (hasDial(a)){ a.s
 (function(){ const q=new URLSearchParams(location.search); const id=q.get('account'); if (q.has('broker_open')) OPENB=q.get('broker_open')||null;
   const a = acctById(id) || ACC.accounts[0]; if (q.has('dd') && hasDial(a) && isFinite(Number(q.get('dd')))) a.st.dd=Math.min(DDMAX,Math.max(0,Number(q.get('dd'))));
   selectAcct(a.id, false); if (q.has('broker_open')){ OPENB=q.get('broker_open')||null; renderAcc(); } })();
+// one read of each lock when the page loads, so every panel account's row shows what its lock reads, not what the built
+// file said (the open account's was just asked for by selectAcct)
+if (typeof lockPull==='function') for (const a of ACC.accounts) if (panelLock(a) && !lockState(a.id).pulling && !lockRead(a.id)) lockPull(a.id);
 </script>
 
 <script>
